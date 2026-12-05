@@ -2,6 +2,7 @@ import itertools
 import os
 import time
 import typing as t 
+from datetime import datetime, timezone
 
 import allure
 import quickfix as fix
@@ -14,6 +15,7 @@ from .helpers import (
     _wait_session_login
 )
 from .message import Message
+from .fix_log_formatter import SessionLogFormatter
 
 __all__ = [
     "Acceptor"
@@ -42,24 +44,54 @@ class Acceptor:
             **config
         )
 
-        store_factory = fix.FileStoreFactory(settings)
-        log_factory = fix.FileLogFactory(settings)
+        self._settings = settings
+        self._store_factory = fix.FileStoreFactory(settings)
+        self._log_factory = fix.FileLogFactory(settings)
+        self._readable_log = SessionLogFormatter(settings.get(self.session).getString("FileLogPath"),
+                                                 f"{fix_version}-{sender_id}-{target_id}", target_id, sender_id)
 
         self._application = Application(fix_version)
-        self._acceptor = fix.SocketAcceptor(self._application, store_factory, settings, log_factory)
+        self._acceptor = fix.SocketAcceptor(self._application, self._store_factory, settings, self._log_factory)
 
     def start(self) -> None:
         """Start listening and wait until the configured session logs on."""
         with allure.step("Start acceptor and wait for FIX logon"):
-            self._acceptor.start()
-            _wait_session_login(self._application.get_session())
-            self._application.run()
+            self._readable_log.start()
+            try:
+                self._acceptor.start()
+                _wait_session_login(self._application.get_session())
+                self._application.run()
+            except Exception:
+                self._acceptor.stop()
+                self._readable_log.stop()
+                raise
 
     def stop(self) -> None:
         """Stop the QuickFIX acceptor and its application worker."""
         with allure.step("Stop acceptor"):
-            self._acceptor.stop()
-            self._application.stop()
+            try:
+                self._acceptor.stop()
+                self._application.stop()
+            finally:
+                self._readable_log.stop()
+
+    def send(self, message: Message) -> None:
+        """Send a domain message to the connected initiator."""
+        with allure.step("Send FIX message from acceptor"):
+            if not message.is_string():
+                required_fields = {
+                    8: self.session.getBeginString().getValue(),
+                    49: self.session.getSenderCompID().getValue(),
+                    56: self.session.getTargetCompID().getValue(),
+                }
+                for tag, value in required_fields.items():
+                    if tag not in message.model_dump(use_tag_id=True):
+                        message.update({tag: value})
+                if 60 not in message.model_dump(use_tag_id=True):
+                    message.update({60: datetime.now(timezone.utc).strftime("%Y%m%d-%H:%M:%S")})
+
+            attach_message(message, "Acceptor outgoing message")
+            self._application.send(message)
 
     def add_rule(self, condition: t.Callable[[Message], bool], scenario: t.Callable[[Application, Message], None]) -> None:
         """Register a condition and callback for incoming application messages."""

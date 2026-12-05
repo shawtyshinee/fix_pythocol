@@ -2,6 +2,7 @@ import itertools
 import os
 import time
 import typing as t
+from datetime import datetime, timezone
 
 import allure
 import quickfix as fix
@@ -15,6 +16,7 @@ from .helpers import (
     _wait_session_login
 )
 from .message import Message
+from .fix_log_formatter import SessionLogFormatter
 
 __all__ = [
     "Initiator"
@@ -45,11 +47,14 @@ class Initiator:
         )
 
         settings.set(self.session, dictionary)
-        store_factory = fix.FileStoreFactory(settings)
-        log_factory = fix.FileLogFactory(settings)
+        self._settings = settings
+        self._store_factory = fix.FileStoreFactory(settings)
+        self._log_factory = fix.FileLogFactory(settings)
+        self._readable_log = SessionLogFormatter(settings.get(self.session).getString("FileLogPath"),
+                                                 f"{fix_version}-{sender_id}-{target_id}", sender_id, target_id)
 
         self._application = Application(fix_version)
-        self._initiator = fix.SocketInitiator(self._application, store_factory, settings, log_factory)
+        self._initiator = fix.SocketInitiator(self._application, self._store_factory, settings, self._log_factory)
 
     def __wait_application_message(self, pop_message: t.Callable[[int], t.List[Message]], message_count: int = 1, timeout: int = 5, 
                                    condition: t.Callable[[t.List[Message]], bool] = None) -> t.List[Message]:
@@ -71,13 +76,22 @@ class Initiator:
     def start(self) -> None:
         """Start the initiator and wait until the session logs on."""
         with allure.step("Start initiator and wait for FIX logon"):
-            self._initiator.start()
-            _wait_session_login(self._application.get_session())
+            self._readable_log.start()
+            try:
+                self._initiator.start()
+                _wait_session_login(self._application.get_session())
+            except Exception:
+                self._initiator.stop()
+                self._readable_log.stop()
+                raise
 
     def stop(self) -> None:
         """Stop the QuickFIX initiator."""
         with allure.step("Stop initiator"):
-            self._initiator.stop()
+            try:
+                self._initiator.stop()
+            finally:
+                self._readable_log.stop()
 
     def send(self, message: Message) -> None:
         """Send a domain message to the connected acceptor."""
@@ -91,6 +105,8 @@ class Initiator:
                 for key, value in __required_field_tag_ids.items():
                     if key not in message.model_dump(use_tag_id=True).keys():
                         message.update({key: value})
+                if 60 not in message.model_dump(use_tag_id=True):
+                    message.update({60: datetime.now(timezone.utc).strftime("%Y%m%d-%H:%M:%S")})
 
             attach_message(message, "Initiator outgoing message")
             self._application.send(message)

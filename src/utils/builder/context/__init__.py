@@ -1,2 +1,2 @@
-from .implementation import *
-from .interface import *
+from .impl import *
+from .core import *

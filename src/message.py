@@ -154,7 +154,7 @@ class Message:
     def pop(self, tag: int | str) -> str:
         if isinstance(tag, int):
             value = self.__message_tag_id.pop(tag)
-            self.__dict__.pop(FixTags(tag).name)
+            self.__dict__.pop(_string_tag_id_to_tag_name(f"_{tag}"))
         elif tag.strip() == "party_value":
             value = self.__party_value_tag_id
             self.__party_value_tag_id = []

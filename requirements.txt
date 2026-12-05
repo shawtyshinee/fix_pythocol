@@ -3,3 +3,4 @@ quickfix==1.15.1
 allure-python-commons==2.16.2
 pytest==9.1.1
 allure-pytest==2.16.2
+python-dotenv==1.2.4
