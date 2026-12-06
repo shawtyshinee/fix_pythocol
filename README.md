@@ -70,29 +70,101 @@ For direct use, pass QuickFIX settings as constructor keyword arguments, for exa
 
 ## Usage
 
-Start the acceptor in another thread because `start()` waits for logon. The initiator connects to it. Always stop both sessions:
+For normal use, run the acceptor and initiator as separate processes. Start the acceptor first; its `start()` method listens and waits for the initiator to log on. For example, run this acceptor script:
 
 ```python
-import threading
-from src import Acceptor, Initiator, Message
+from src import Acceptor, ExecutionReportContext, Message
 
 acceptor = Acceptor("FIX.4.4", "SERVER", "CLIENT", 9876)
-acceptor.add_rule(
-    lambda msg: msg.get(35) == "D",
-    lambda app, msg: app.send(Message({
-        8: "FIX.4.4", 35: "8", 49: "SERVER", 56: "CLIENT",
-        11: msg.get(11), 37: "order-1", 39: "0", 150: "0",
-    })),
-)
-thread = threading.Thread(target=acceptor.start)
-thread.start()
+try:
+    acceptor.start()
+    order = acceptor.wait_message(timeout=10)[0]
+    report = ExecutionReportContext(Message(
+        Symbol=order.Symbol, ClOrdID=order.ClOrdID,
+        OrderQty=order.OrderQty, Side=order.Side,
+        OrderID="order-1", ExecID="exec-1",
+    )).new()
+    acceptor.send(report())
+finally:
+    acceptor.stop()
+```
+
+Then run the initiator script in another process while the acceptor is waiting:
+
+```python
+from src import Initiator, OrderContext, build_default_fix_message
+
 initiator = Initiator("FIX.4.4", "CLIENT", "SERVER", 9876, host="127.0.0.1")
 try:
     initiator.start()
-    thread.join()
-    initiator.send(Message({35: "D", 11: "order-1", 55: "AAPL", 54: "1", 40: "1"}))
-    print(acceptor.wait_message()[0].get(11))
-    print(initiator.wait_message()[0].get(39))
+    order = OrderContext(build_default_fix_message("AAPL", quantity=10, price=55.1)).new()
+    initiator.send(order())
+    report = initiator.wait_message(timeout=10, condition=lambda messages: messages[0].ClOrdID == order().ClOrdID)[0]
+    print(report.OrdStatus)
+finally:
+    initiator.stop()
+```
+
+The acceptor waits approximately five seconds for logon, so start the initiator promptly. Configure the same host, port, FIX version, and reversed sender and target IDs on both sides.
+
+The tests demonstrate both endpoints in one process. Their fixture uses the private `_acceptor` and `_application` attributes only to show how the library works with both endpoints in the example: it starts the listener and application worker before starting the initiator, since `Acceptor.start()` waits for logon before returning. This fixture-style sequence does not start the acceptor's readable log follower. Stop both sessions after use:
+
+```python
+from src import Acceptor, Initiator, Message, OrderContext, ExecutionReportContext, build_default_fix_message
+
+acceptor = Acceptor("FIX.4.4", "SERVER", "CLIENT", 9876)
+initiator = Initiator("FIX.4.4", "CLIENT", "SERVER", 9876, host="127.0.0.1")
+try:
+    acceptor._acceptor.start()
+    acceptor._application.run()
+    initiator.start()
+
+    order = OrderContext(build_default_fix_message("AAPL", quantity=10, price=55.1)).new()
+    initiator.send(order())
+    received_order = acceptor.wait_message(timeout=10, condition=lambda messages: messages[0].ClOrdID == order().ClOrdID)[0]
+
+    report = ExecutionReportContext(Message(
+        Symbol=received_order.Symbol, ClOrdID=received_order.ClOrdID,
+        OrderQty=received_order.OrderQty, Side=received_order.Side,
+        OrderID="order-1", ExecID="exec-1",
+    )).new()
+    acceptor.send(report())
+    received_report = initiator.wait_message(timeout=10, condition=lambda messages: messages[0].ClOrdID == order().ClOrdID)[0]
+    print(received_report.OrdStatus)
+finally:
+    initiator.stop()
+    acceptor.stop()
+```
+
+### Multithreading launch
+
+To run both endpoints in one process using the public API, start the acceptor in a thread: `acceptor.start()` waits for the initiator to log on. Start the initiator promptly, then join the acceptor thread before exchanging messages.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from src import Acceptor, Initiator, Message, OrderContext, ExecutionReportContext, build_default_fix_message
+
+acceptor = Acceptor("FIX.4.4", "SERVER", "CLIENT", 9876)
+initiator = Initiator("FIX.4.4", "CLIENT", "SERVER", 9876, host="127.0.0.1")
+
+try:
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        acceptor_start = executor.submit(acceptor.start)
+        initiator.start()
+        acceptor_start.result()
+
+    order = OrderContext(build_default_fix_message("AAPL", quantity=10, price=55.1)).new()
+    initiator.send(order())
+    received_order = acceptor.wait_message(timeout=10, condition=lambda messages: messages[0].ClOrdID == order().ClOrdID)[0]
+
+    report = ExecutionReportContext(Message(
+        Symbol=received_order.Symbol, ClOrdID=received_order.ClOrdID,
+        OrderQty=received_order.OrderQty, Side=received_order.Side,
+        OrderID="order-1", ExecID="exec-1",
+    )).new()
+    acceptor.send(report())
+    received_report = initiator.wait_message(timeout=10, condition=lambda messages: messages[0].ClOrdID == order().ClOrdID)[0]
+    print(received_report.OrdStatus)
 finally:
     initiator.stop()
     acceptor.stop()
@@ -210,7 +282,7 @@ This QuickFIX callback bridge is normally managed by a session wrapper. Its publ
 
 ## Logging and reports
 
-QuickFIX writes session and raw message logs under `FileLogPath`. Each wrapper starts a background follower that appends newly written complete entries to `READABLE.<BeginString>-<SenderCompID>-<TargetCompID>.messages.log` in that directory. It starts at the existing raw file's end, follows rotation/truncation, preserves timestamps, and determines direction from tags 49 and 56. Formatter failures are emitted through Python's `logging` module under `src.fix_log_formatter`; the library does not configure handlers or levels. There are no logging environment flags. Configure Python logging in the calling application if desired.
+QuickFIX writes session and raw message logs under `FileLogPath`. Each wrapper's `start()` method starts a background follower that appends newly written complete entries to `READABLE.<BeginString>-<SenderCompID>-<TargetCompID>.messages.log` in that directory. The fixture-style acceptor startup above bypasses that follower. It starts at the existing raw file's end, follows rotation/truncation, preserves timestamps, and determines direction from tags 49 and 56. Formatter failures are emitted through Python's `logging` module under `src.fix_log_formatter`; the library does not configure handlers or levels. There are no logging environment flags. Configure Python logging in the calling application if desired.
 
 ```bash
 python -m src.fix_log_formatter --initiator CLIENT --acceptor SERVER FixPythocolLogs/FIX.4.4-CLIENT-SERVER.messages.current.log
