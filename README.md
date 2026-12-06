@@ -1,7 +1,7 @@
 # FIX Pythocol
 
 ```text
-MADE WITH CODEX' HELP :)
+~~MADE~~ THB, ENHANCED WITH CODEX' HELP :)
 ```
 
 FIX Pythocol is a **Linux-only** Python wrapper around [QuickFIX](https://www.quickfixengine.org/) for FIX socket sessions, mutable messages, response rules, and order and execution-report builders. The project is used from a checkout; its import package is `src`.
