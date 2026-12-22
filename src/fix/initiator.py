@@ -8,7 +8,10 @@ import allure
 import quickfix as fix
 
 from .application import Application
-from .allure_reporting import attach_message, attach_messages
+from src.utils.allure_reporting import (
+    attach_message, 
+    attach_messages
+)
 from .exception import MessageNotFound
 from .helpers import (
     SOH,
@@ -16,7 +19,6 @@ from .helpers import (
     _wait_session_login
 )
 from .message import Message
-from .fix_log_formatter import SessionLogFormatter
 
 __all__ = [
     "Initiator"
@@ -50,9 +52,6 @@ class Initiator:
         self._settings = settings
         self._store_factory = fix.FileStoreFactory(settings)
         self._log_factory = fix.FileLogFactory(settings)
-        self._readable_log = SessionLogFormatter(settings.get(self.session).getString("FileLogPath"),
-                                                 f"{fix_version}-{sender_id}-{target_id}", sender_id, target_id)
-
         self._application = Application(fix_version)
         self._initiator = fix.SocketInitiator(self._application, self._store_factory, settings, self._log_factory)
 
@@ -76,13 +75,11 @@ class Initiator:
     def start(self) -> None:
         """Start the initiator and wait until the session logs on."""
         with allure.step("Start initiator and wait for FIX logon"):
-            self._readable_log.start()
             try:
                 self._initiator.start()
                 _wait_session_login(self._application.get_session())
             except Exception:
                 self._initiator.stop()
-                self._readable_log.stop()
                 raise
 
     def stop(self) -> None:
@@ -90,8 +87,8 @@ class Initiator:
         with allure.step("Stop initiator"):
             try:
                 self._initiator.stop()
-            finally:
-                self._readable_log.stop()
+            except Exception:
+                raise
 
     def send(self, message: Message) -> None:
         """Send a domain message to the connected acceptor."""
