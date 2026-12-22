@@ -1,14 +1,14 @@
 import allure
 import pytest
 
-from src import (
-    ExecutionReportContext, 
+from src.fix import ( 
     Message, 
-    OrderContext, 
-    build_default_fix_message,
     Acceptor,
     Initiator
 )
+
+from src.utils.builder import *
+
 
 from tests.helpers import assert_fix_message
 

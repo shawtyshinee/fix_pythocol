@@ -30,3 +30,6 @@ class IExecutionReportContext:
 
     def pending_replace(self, **tags) -> Message:
         raise NotImplementedError
+
+    def replaced(self, **tags) -> Message:
+        raise NotImplementedError
